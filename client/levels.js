@@ -2156,12 +2156,13 @@ export const LEVELS = [
                     hypotheses: [ { ty: "∃!x∈A,P" } ],
                     conclusion: { ty: "P∧∃!x∈A,⊤" },
                 },
-                {
-                    parameters: [ { name: "A", ty: "Type" }, { name: "B", ty: "Type" }, { name: "P", ty: "A×B → Type" } ],
-                    variables: [ ],
-                    hypotheses: [ { ty: "∃!y∈B,∃!x∈A,P(x,y)" } ],
-                    conclusion: { ty: "∃!x∈A,∃!y∈B,P(x,y)" },
-                },
+                // FALSE!
+                // {
+                //     parameters: [ { name: "A", ty: "Type" }, { name: "B", ty: "Type" }, { name: "P", ty: "A×B → Type" } ],
+                //     variables: [ ],
+                //     hypotheses: [ { ty: "∃!y∈B,∃!x∈A,P(x,y)" } ],
+                //     conclusion: { ty: "∃!x∈A,∃!y∈B,P(x,y)" },
+                // },
                 {
                     parameters: [ { name: "A", ty: "Type" }, { name: "P", ty: "Type" }, { name: "Q", ty: "A→Type" }  ],
                     variables: [ ],
