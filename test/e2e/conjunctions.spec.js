@@ -85,7 +85,7 @@ test.describe('alg+ and conjunctions', () => {
         expect(await proves(olorin, { hypotheses: ['⊤'], conclusion: '0<x' })).toBe(false);
         expect(await complaints(olorin)).toEqual([expect.stringContaining(
             'Everything wired into the alg+ block has to be an equation or inequality (=, ≠, <, ≤, '
-            + '>, ≥), or a conjunction (∧) of those')]);
+            + '>, ≥) or a predicate like P(x), or a conjunction (∧) of those')]);
     });
 
     test("won't take a conjunction that isn't one of relations", async () => {
@@ -177,8 +177,8 @@ test.describe('the plain alg block', () => {
             conclusion: '(0≤x)∧(x<n)',
         })).toBe(false);
         expect(await complaints(olorin)).toEqual([expect.stringContaining(
-            'only proves equations and inequalities (=, ≠, <, ≤, >, ≥), unless its inputs are '
-            + 'contradictory. The goal it\'s wired to here is (0≤x)∧(x<n)')]);
+            'only proves equations and inequalities (=, ≠, <, ≤, >, ≥) and predicates like P(x), '
+            + 'unless its inputs are contradictory. The goal it\'s wired to here is (0≤x)∧(x<n)')]);
     });
 
     test('refuses a disjunctive goal too', async () => {

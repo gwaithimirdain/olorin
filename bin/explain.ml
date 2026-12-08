@@ -31,6 +31,13 @@ module Oracle = struct
     | Negative_base of printable
     | (* A disequality between things that aren't both literals. *)
         Disequality
+    | (* A goal that is a predicate under an odd number of negations, like ¬P(x): the statement. *)
+        Negated_predicate of
+        printable
+    | (* A hypothesis that is a predicate under an even number of negations, like ¬¬P(x), wired
+       into a block that isn't classical: the statement. *)
+        Double_negation of
+        printable
     | (* An absolute value, min or max that the hypotheses don't decide: the term containing it. *)
         Undecided_sign of
         printable
@@ -152,16 +159,30 @@ let oracle_failed : Reporter.oracle_error -> string option =
   | Disequality ->
       Some
         "I won't prove a ≠ statement by algebra unless both sides are plain numbers: use a proof by contradiction instead."
+  | Negated_predicate p ->
+      Option.map
+        (fun st ->
+          "I won't prove the negation"
+          ^ display st
+          ^ "by algebra: use a proof by contradiction instead.")
+        (printed ~sort:`Type p)
+  | Double_negation p ->
+      Option.map
+        (fun st ->
+          "The algebra block won't take the double negation (¬¬) off"
+          ^ display st
+          ^ "since that's a step of logic, not of algebra.  Wire in the statement without it instead.")
+        (printed ~sort:`Type p)
   | Not_a_relation (block, p) ->
       Option.map
         (fun ty ->
           match block with
           | `Alg | `Algneq ->
-              "The algebra block only proves equations and inequalities (=, ≠, <, ≤, >, ≥), unless its inputs are contradictory.  The goal it's wired to here is"
+              "The algebra block only proves equations and inequalities (=, ≠, <, ≤, >, ≥) and predicates like P(x), unless its inputs are contradictory.  The goal it's wired to here is"
               ^ display ty
               ^ "which isn't one of them, and its inputs are not contradictory."
           | `Algplus ->
-              "The alg+ block only proves equations and inequalities (=, ≠, <, ≤, >, ≥), and conjunctions (∧) and disjunctions (∨) of them, unless its inputs are contradictory.  The goal it's wired to here is"
+              "The alg+ block only proves equations and inequalities (=, ≠, <, ≤, >, ≥) and predicates like P(x), and conjunctions (∧) and disjunctions (∨) of them, unless its inputs are contradictory.  The goal it's wired to here is"
               ^ display ty
               ^ "which isn't one of those, and its inputs are not contradictory.")
         (printed ~sort:`Type p)
@@ -170,9 +191,9 @@ let oracle_failed : Reporter.oracle_error -> string option =
         (fun ty ->
           (match block with
             | `Alg | `Algneq ->
-                "Everything wired into the algebra block has to be an equation or inequality (=, ≠, <, ≤, >, ≥).  This one is"
+                "Everything wired into the algebra block has to be an equation or inequality (=, ≠, <, ≤, >, ≥), or a predicate like P(x).  This one is"
             | `Algplus ->
-                "Everything wired into the alg+ block has to be an equation or inequality (=, ≠, <, ≤, >, ≥), or a conjunction (∧) of those.  This one is")
+                "Everything wired into the alg+ block has to be an equation or inequality (=, ≠, <, ≤, >, ≥) or a predicate like P(x), or a conjunction (∧) of those.  This one is")
           ^ display ty
           ^ "which isn't one of them.")
         (printed ~sort:`Type p)

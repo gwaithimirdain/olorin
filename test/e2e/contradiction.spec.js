@@ -1,8 +1,9 @@
 // What the algebra blocks do with a goal that isn't algebraic at all.
 //
-// Their inputs still have to be equations or inequalities (or, for alg+, conjunctions of those),
-// but the goal no longer does: anything whatsoever follows from hypotheses that contradict each
-// other, so a non-algebraic goal is proved exactly when the inputs are inconsistent on their own.
+// Their inputs still have to be equations, inequalities or predicates (or, for alg+, conjunctions
+// of those), but the goal no longer does: anything whatsoever follows from hypotheses that
+// contradict each other, so a non-algebraic goal is proved exactly when the inputs are
+// inconsistent on their own.
 // Where they aren't, the block says so as part of the "not a relation" complaint, rather than
 // leaving the player to think the goal was of the wrong shape and nothing else.  Each block
 // describes itself there: what the plain one takes, or what alg+ takes on top of that.
@@ -43,8 +44,8 @@ const SAYS = {
         input: 'Everything wired into the algebra block',
     },
     algplus: {
-        goal: 'The alg+ block only proves equations and inequalities (=, ≠, <, ≤, >, ≥), and '
-            + 'conjunctions (∧) and disjunctions (∨) of them',
+        goal: 'The alg+ block only proves equations and inequalities (=, ≠, <, ≤, >, ≥) and '
+            + 'predicates like P(x), and conjunctions (∧) and disjunctions (∨) of them',
         input: 'Everything wired into the alg+ block',
     },
 };

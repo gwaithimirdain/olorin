@@ -51,8 +51,8 @@ type rule =
   (* A block with no inputs, whose single output is an axiom applied to a statement the player types
      into the block: the law of excluded middle, which gives P∨¬P for whatever P they write. *)
   | Statement of { const : string list }
-  (* Algebra blocks, with flags.  If "plus" is on, then Z3 can decide an absolute value, a minimum or a maximum on its own; otherwise the hypotheses must settle each such case first.  If "neq" is on, then Z3 can solve inequalities as goals; otherwise it insists the user deal with them using proof by contradiction. *)
-  | Algebra of { sort : [ `None | `Plus | `Neq ] }
+  (* Algebra blocks, with flags.  If "plus" is on, then Z3 can decide an absolute value, a minimum or a maximum on its own; otherwise the hypotheses must settle each such case first.  If "neq" is on, then Z3 can solve inequalities as goals; otherwise it insists the user deal with them using proof by contradiction.  If "classical" is on, then a hypothesis that is a predicate under a double negation, like ¬¬P(x), is read as the predicate itself; otherwise it is refused, since that is double-negation elimination rather than algebra. *)
+  | Algebra of { sort : [ `None | `Plus | `Neq ]; classical : bool }
   | Var
   | Conclusion
   | User of {
@@ -219,9 +219,9 @@ let rules =
       ("asc", Asc);
       ("expr", Expr);
       ("lem", Statement { const = [ "lem" ] });
-      ("alg", Algebra { sort = `None });
-      ("algneq", Algebra { sort = `Neq });
-      ("algplus", Algebra { sort = `Plus });
+      ("alg", Algebra { sort = `None; classical = false });
+      ("algneq", Algebra { sort = `Neq; classical = false });
+      ("algplus", Algebra { sort = `Plus; classical = false });
       ( "integral",
         User
           {

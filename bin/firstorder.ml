@@ -47,6 +47,11 @@ axiom cons_eqs (x_eq_y : Type) (H : x_eq_y) (rest : Type) (r : rest) : Cons_eqs 
 axiom oracle (A : Type) (x : A) (C : Type) : C
 axiom oracle_plus (A : Type) (x : A) (C : Type) : C
 axiom oracle_neq (A : Type) (x : A) (C : Type) : C
+{` The same three blocks as classical ones, which read ¬¬P(x) in a hypothesis as P(x) (see
+oracle_constant in oracle.ml). `}
+axiom oracle_classical (A : Type) (x : A) (C : Type) : C
+axiom oracle_plus_classical (A : Type) (x : A) (C : Type) : C
+axiom oracle_neq_classical (A : Type) (x : A) (C : Type) : C
 
 def existsunique (A : Type) (P : A → Type) : Type ≔ data [
 | existsunique. (element : A) (property : P element) (unique : forall A (x ↦ imp (P x) (eq A x element))) ]

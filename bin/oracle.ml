@@ -117,7 +117,32 @@ let get_head_args : type hmode any.
 let get_args : type hmode any. (hmode, mode, any) apps -> mode normal list option =
  fun args -> Option.map snd (get_head_args args)
 
-let rec get_equality_or_inequality ~(block : Explain.Oracle.block) ctx tm =
+(* What an algebra block reads a statement as.  Mostly a relation between two terms, at the type
+   they are about.  But a predicate applied to some terms, like P(x), is a statement the arithmetic
+   can say something about too: Z3 knows nothing of P, but it knows that P(x) and P(y) are the same
+   statement when x = y, which is what substituting equals for equals amounts to.  So
+   such an application is an atom, carried with the number of negations around it, its type and
+   the term itself, which the translation turns into an uninterpreted function symbol applied to
+   its arguments exactly as it does a function's application (see opaque in get_poly).  'stated'
+   is the whole statement, negations and all, for a message to point at.
+
+   Only an application of a variable is one -- a predicate that the level states as a parameter --
+   and only one with arguments.  (A predicate on pairs, P : A×A → Type, is applied to a pair, which
+   the translation doesn't take apart: P(x,y) and P(z,y) are about two unrelated pairs, even where
+   x = z, as they would be for a function on pairs.)  Every connective and every relation of
+   Olorin's own is a constant, so none of them is mistaken for one; and a bare proposition P has
+   nothing in it for an equation to substitute into, so reading it as an atom would only let a
+   block shuffle propositions around, which is the logic's job. *)
+type statement =
+  | Rel of [ `Eq | `Neq | `Lt | `Le ] * (mode, kinetic) value * mode normal * mode normal
+  | Atom of {
+      negations : int;
+      ty : (mode, kinetic) value;
+      tm : (mode, kinetic) value;
+      stated : (mode, kinetic) value;
+    }
+
+let rec read_statement ~(block : Explain.Oracle.block) ctx tm =
   let open Monad.Ops (E) in
   let eq = Scope.lookup [ "eq" ] in
   let neq = Scope.lookup [ "neq" ] in
@@ -132,19 +157,40 @@ let rec get_equality_or_inequality ~(block : Explain.Oracle.block) ctx tm =
             if Some name = eq then return `Eq
             else if Some name = neq then return `Neq
             else Error (Code.Oracle_failed (Not_a_relation (block, Printable.PVal (ctx, tm)))) in
-          return (op, ty.tm, lhs, rhs)
+          return (Rel (op, ty.tm, lhs, rhs))
       (* An ordering takes only the two sides. *)
       | Some [ lhs; rhs ] when List.mem_assoc name orders ->
-          return (List.assoc name orders, Lazy.force lhs.ty, lhs, rhs)
+          return (Rel (List.assoc name orders, Lazy.force lhs.ty, lhs, rhs))
       | Some [ arg ] when Some name = neg -> (
-          let* op, ty, lhs, rhs = get_equality_or_inequality ~block ctx arg.tm in
-          match op with
-          | `Eq -> return (`Neq, ty, lhs, rhs)
-          | `Neq -> return (`Eq, ty, lhs, rhs)
-          | `Lt -> return (`Le, ty, rhs, lhs)
-          | `Le -> return (`Lt, ty, rhs, lhs))
+          let* s = read_statement ~block ctx arg.tm in
+          match s with
+          | Rel (`Eq, ty, lhs, rhs) -> return (Rel (`Neq, ty, lhs, rhs))
+          | Rel (`Neq, ty, lhs, rhs) -> return (Rel (`Eq, ty, lhs, rhs))
+          | Rel (`Lt, ty, lhs, rhs) -> return (Rel (`Le, ty, rhs, lhs))
+          | Rel (`Le, ty, lhs, rhs) -> return (Rel (`Lt, ty, rhs, lhs))
+          | Atom a -> return (Atom { a with negations = a.negations + 1; stated = tm }))
       | _ -> Error (Code.Oracle_failed (Not_a_relation (block, Printable.PVal (ctx, tm)))))
+  | Neu { head = Var _; args; ty; _ }
+    when match get_args args with
+         | Some (_ :: _) -> true
+         | _ -> false -> return (Atom { negations = 0; ty = Lazy.force ty; tm; stated = tm })
   | _ -> Error (Code.Oracle_failed (Not_a_relation (block, Printable.PVal (ctx, tm))))
+
+(* A statement, as above, read where it is to be used.  Z3 is classical, so it would happily read
+   ¬¬P(x) as P(x).  For a relation between numbers that is harmless, since equality and the
+   ordering are decidable there and the game has axioms saying so; but for a predicate it is
+   double-negation elimination, which the logic worlds teach as a principle of its own.  So a
+   hypothesis that is an atom under an even number of negations is refused, unless the block is a
+   classical one.  (An odd number of them is fine: ¬¬¬P is equivalent to ¬P constructively.)  A
+   goal needs no such care -- proving ¬¬P by proving P is no less constructive than it looks -- so
+   the goal is read with 'classical' on. *)
+let get_statement ~block ~classical ctx tm =
+  let open Monad.Ops (E) in
+  let* s = read_statement ~block ctx tm in
+  match s with
+  | Atom { negations; stated; _ } when negations > 0 && negations mod 2 = 0 && not classical ->
+      Error (Code.Oracle_failed (Double_negation (Printable.PVal (ctx, stated))))
+  | _ -> return s
 
 (* The two arguments of a spine that has exactly two, for a guard that has to ask before matching. *)
 let two_args : type hmode any. (hmode, mode, any) apps -> (mode normal * mode normal) option =
@@ -158,18 +204,18 @@ let two_args : type hmode any. (hmode, mode, any) apps -> (mode normal * mode no
    relations as a hypothesis; the plain block insists on a bare relation.  Underneath a negation
    neither one splits, since the negation of a conjunction is a disjunction, which is not something
    we can hand to Z3 as a fact. *)
-let rec get_relations ~(split : bool) ~block ctx tm =
+let rec get_relations ~(split : bool) ~block ~classical ctx tm =
   let open Monad.Ops (E) in
   let land_ = Scope.lookup [ "land" ] in
   match Norm.view_term tm with
   | Neu { head = Const { name; ins }; args; _ }
     when split && Some name = land_ && Option.is_some (is_id_ins ins) && two_args args <> None ->
       let p, q = Option.get (two_args args) in
-      let* p = get_relations ~split ~block ctx p.tm in
-      let* q = get_relations ~split ~block ctx q.tm in
+      let* p = get_relations ~split ~block ~classical ctx p.tm in
+      let* q = get_relations ~split ~block ~classical ctx q.tm in
       return (p @ q)
   | _ ->
-      let* rel = get_equality_or_inequality ~block ctx tm in
+      let* rel = get_statement ~block ~classical ctx tm in
       return [ rel ]
 
 (* A goal, on the other hand, may be a disjunction as well as a conjunction, for the "plus" block.
@@ -198,7 +244,7 @@ let rec get_clauses ~(split : bool) ~block ctx tm =
       if Some name = land_ then return (ps @ qs)
       else return (List.concat_map (fun p -> List.map (fun q -> p @ q) qs) ps)
   | _ ->
-      let* rel = get_equality_or_inequality ~block ctx tm in
+      let* rel = get_statement ~block ~classical:true ctx tm in
       return [ [ rel ] ]
 
 (* Whether the block's arithmetic can treat two statements as being about the same kind of number:
@@ -214,7 +260,9 @@ let comparable ctx ty ty' =
    so there is a largest.  A statement about anything else is comparable with nothing and leaves
    this alone. *)
 let widest ctx =
-  List.fold_left (fun ty (_, ty', _, _) -> if Result.is_ok (subtype_of ctx ty ty') then ty' else ty)
+  List.fold_left (fun ty -> function
+    | Rel (_, ty', _, _) when Result.is_ok (subtype_of ctx ty ty') -> ty'
+    | Rel _ | Atom _ -> ty)
 
 (* Pair each relation with the type to translate it at: that one, when the relation is about the
    same kind of number, so that a subterm two of them share gets the same variable; otherwise its
@@ -229,9 +277,12 @@ let widest ctx =
    What this does rest on, as the translation always has, is that a type whose operations the
    translation interprets -- anything whose plus, times and the rest it reads as arithmetic -- is
    an ordered semiring that embeds in the reals.  That is what makes the numbers' own statements
-   faithful. *)
+   faithful.  An atom carries no type of its own to translate it at: its arguments each get theirs
+   as a function's do (see go_args). *)
 let relation_types ctx ty =
-  List.map (fun (op, ty', x, y) -> (op, (if comparable ctx ty ty' then ty else ty'), x, y))
+  List.map (function
+    | Rel (op, ty', x, y) -> Rel (op, (if comparable ctx ty ty' then ty else ty'), x, y)
+    | Atom _ as a -> a)
 
 (* The statement and the rest, out of a hypothesis list's two arguments. *)
 let cons_args : type hmode any. (hmode, mode, any) apps -> (mode normal * mode normal) option =
@@ -240,7 +291,7 @@ let cons_args : type hmode any. (hmode, mode, any) apps -> (mode normal * mode n
   | Some [ eqty; rest ] -> Some (eqty, rest)
   | _ -> None
 
-let rec get_givens ~split ~block ctx givens =
+let rec get_givens ~split ~block ~classical ctx givens =
   let open Monad.Ops (E) in
   let cons_eqs = Scope.lookup [ "Cons_eqs" ] in
   let nil_eqs = Scope.lookup [ "Nil_eqs" ] in
@@ -251,12 +302,12 @@ let rec get_givens ~split ~block ctx givens =
       let* rels =
         (* An input that isn't a relation at all is the same complaint as a goal that isn't one,
            but about a wire rather than about the goal, so it gets its own message. *)
-        match get_relations ~split ~block ctx eqty.tm with
+        match get_relations ~split ~block ~classical ctx eqty.tm with
         | Ok rels -> Ok rels
         | Error (Code.Oracle_failed (Not_a_relation _)) ->
             Error (Code.Oracle_failed (Not_a_relation_input (block, Printable.PNormal (ctx, eqty))))
         | Error e -> Error e in
-      let* rest = get_givens ~split ~block ctx rest.tm in
+      let* rest = get_givens ~split ~block ~classical ctx rest.tm in
       return (rels @ rest)
   | Neu { head = Const { name; ins }; args; _ }
     when Some name = nil_eqs && Option.is_some (is_id_ins ins) && get_args args = Some [] ->
@@ -1348,6 +1399,28 @@ let unsat (command : Relation.t list) =
           Hashtbl.add answers command result;
           result)
 
+(* The constant each algebra block asks through: one for each of the blocks, and one for each of
+   them as a classical block, which reads a double negation around a predicate in a hypothesis as
+   the predicate itself (see get_statement).  firstorder.ml declares them all, whether or not any
+   block in the game asks through one yet. *)
+let oracle_constant (block : block) ~classical =
+  (match block with
+    | `Alg -> "oracle"
+    | `Algplus -> "oracle_plus"
+    | `Algneq -> "oracle_neq")
+  ^ if classical then "_classical" else ""
+
+let oracles () =
+  List.concat_map
+    (fun block ->
+      List.filter_map
+        (fun classical ->
+          Option.map
+            (fun c -> (c, (block, classical)))
+            (Scope.lookup [ oracle_constant block ~classical ]))
+        [ false; true ])
+    [ `Alg; `Algplus; `Algneq ]
+
 let ask_solver (Ask (ctx, tm) : Check.OracleData.question) =
   let open Monad.Ops (E) in
   (* Narya's question is existential in the mode it was asked at, while everything here is written
@@ -1356,28 +1429,27 @@ let ask_solver (Ask (ctx, tm) : Check.OracleData.question) =
   match Modal.Mode.compare (Ctx.mode ctx) Omode.mode with
   | Neq -> Error (Code.Oracle_failed (Not_an_oracle_application (Printable.PVal (ctx, tm))))
   | Eq -> (
-      (* The two algebra blocks ask through constants of their own, so the question says which one is
+      (* The algebra blocks ask through constants of their own, so the question says which one is
      asking: the "plus" block decides an absolute value, a minimum or a maximum itself, while the
-     plain one requires the hypotheses to settle each of those first (see Cases below). *)
-      let oracle = Scope.lookup [ "oracle" ] in
-      let oracle_neq = Scope.lookup [ "oracle_neq" ] in
-      let oracle_plus = Scope.lookup [ "oracle_plus" ] in
-      let* block, givens, goal =
+     plain one requires the hypotheses to settle each of those first (see Cases below); and a
+     classical block reads double negations that the others won't. *)
+      let oracles = oracles () in
+      let* (block, classical), givens, goal =
         match Norm.view_term tm with
         | Neu { head = Const { name; ins }; args; _ }
           when Option.is_some (is_id_ins ins)
                &&
                match get_args args with
                | Some [ _; _; _ ] -> true
-               | _ -> false ->
+               | _ -> false -> (
             let givens, goal =
               match get_args args with
               | Some [ givens; _; goal ] -> (givens, goal)
               | _ -> assert false in
-            if Some name = oracle then return (`Alg, givens, goal)
-            else if Some name = oracle_plus then return (`Algplus, givens, goal)
-            else if Some name = oracle_neq then return (`Algneq, givens, goal)
-            else Error (Code.Oracle_failed (Not_an_oracle_application (Printable.PVal (ctx, tm))))
+            match List.assoc_opt name oracles with
+            | Some which -> return (which, givens, goal)
+            | None ->
+                Error (Code.Oracle_failed (Not_an_oracle_application (Printable.PVal (ctx, tm)))))
         | _ -> Error (Code.Oracle_failed (Not_an_oracle_application (Printable.PVal (ctx, tm))))
       in
       (* The "plus" block is the one that splits a statement apart, and the one that decides an
@@ -1400,16 +1472,44 @@ let ask_solver (Ask (ctx, tm) : Check.OracleData.question) =
         | Ok goals -> Ok goals
         | Error (Code.Oracle_failed (Not_a_relation _)) -> Ok []
         | Error e -> Error e in
-      let* givens = get_givens ~split:plus ~block ctx givens.tm in
+      let* givens = get_givens ~split:plus ~block ~classical ctx givens.tm in
+      (* A negated predicate is to a goal what a disequality is: something we want the student to
+     prove by contradiction, unless the block is the one that proves disequalities.  It gets a
+     message of its own, since "both sides plain numbers" has no meaning for it. *)
+      let* () =
+        if allow_neq then Ok ()
+        else
+          match
+            List.find_map
+              (function
+                | Atom { negations; stated; _ } when negations mod 2 = 1 -> Some stated
+                | Atom _ | Rel _ -> None)
+              (List.concat goals)
+          with
+          | Some stated ->
+              Error (Code.Oracle_failed (Negated_predicate (Printable.PVal (ctx, stated))))
+          | None -> Ok () in
       (* The kind of number the block is *about* -- which decides what shares variables with what, and
      nothing else -- comes from the first of the goal's relations, as a single relation's type was
      taken from the goal itself; with no goal relation to read it off, the first hypothesis serves
-     instead.  If there is neither, there is nothing that could be inconsistent, so a non-algebraic
-     goal fails here rather than at a query with no facts in it. *)
+     instead.  Atoms don't count, not being about any kind of number; where there are only atoms the
+     type is never used, as there is no relation to translate at it, so any of theirs will do.  If
+     there is nothing at all, there is nothing that could be inconsistent, so a non-algebraic goal
+     fails here rather than at a query with no facts in it. *)
       let* ty =
-        match List.concat goals @ givens with
-        | (_, ty, _, _) :: _ -> Ok ty
-        | [] -> Error nonalgebraic_goal in
+        let statements = List.concat goals @ givens in
+        match
+          List.find_map
+            (function
+              | Rel (_, ty, _, _) -> Some ty
+              | Atom _ -> None)
+            statements
+        with
+        | Some ty -> Ok ty
+        | None -> (
+            match statements with
+            | Atom { ty; _ } :: _ -> Ok ty
+            | Rel _ :: _ | [] -> Error nonalgebraic_goal) in
       (* Both ends are tagged together, so that a hypothesis about a larger number system than the goal
      pulls the goal up to it rather than being translated down. *)
       let ty = widest ctx ty (List.concat goals @ givens) in
@@ -1417,10 +1517,18 @@ let ask_solver (Ask (ctx, tm) : Check.OracleData.question) =
       let givens = relation_types ctx ty givens in
       let (givens, goals), { steps; funs; funcount; powbases; litpows; _ } =
         (let open Monad.Ops (S) in
-         let poly (op, ty, (x : mode normal), (y : mode normal)) =
-           let* x = get_poly ctx ty x.tm in
-           let* y = get_poly ctx ty y.tm in
-           return (op, x, y) in
+         let poly = function
+           | Rel (op, ty, (x : mode normal), (y : mode normal)) ->
+               let* x = get_poly ctx ty x.tm in
+               let* y = get_poly ctx ty y.tm in
+               return (op, x, y)
+           (* An atom is its predicate's function symbol applied to its arguments, and it holds
+              when that is 1.  The symbol is uninterpreted, so this says no more than that the
+              atom holds, and that it holds of equal arguments when it holds of these; and any
+              truth values at all for the atoms can be had, by setting the symbol to 1 or 0. *)
+           | Atom { negations; ty; tm; _ } ->
+               let* p = get_poly ctx ty tm in
+               return ((if negations mod 2 = 0 then `Eq else `Neq), p, `Const Q.one) in
          let rec polys = function
            | [] -> return []
            | g :: gs ->
